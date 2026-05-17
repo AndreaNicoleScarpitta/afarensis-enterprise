@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Modal, ModalOverlay, ModalContent, ModalHeader, ModalFooter, ModalBody,
   ModalCloseButton, Button, FormControl, FormLabel, Input, Textarea,
-  Select, Checkbox, Text, useDisclosure, useToast
+  Select, Checkbox, Text, Stack, useDisclosure, useToast
 } from '@chakra-ui/react';
 
 export default function LeadCaptureModal() {
@@ -80,19 +80,20 @@ export default function LeadCaptureModal() {
 
   return (
     <>
-     <Button
-  onClick={onOpen}
-  colorScheme="purple"
-  size="lg"
-  px={8}
-  py={6}
-  fontWeight="bold"
-  borderRadius="md"
->
-  Learn More
-</Button>
+      <Button
+        onClick={onOpen}
+        colorScheme="purple"
+        size="lg"
+        px={8}
+        py={6}
+        fontWeight="bold"
+        borderRadius="md"
+        w={{ base: 'full', sm: 'auto' }}
+      >
+        Learn More
+      </Button>
 
-      <Modal isOpen={isOpen} onClose={onClose} size="xl">
+      <Modal isOpen={isOpen} onClose={onClose} size={{ base: 'full', md: 'xl' }} isCentered scrollBehavior="inside">
         <ModalOverlay />
         <ModalContent>
           <ModalHeader>
@@ -190,15 +191,18 @@ export default function LeadCaptureModal() {
             </ModalBody>
 
             <ModalFooter>
-              <Button onClick={onClose} mr={3}>Cancel</Button>
-              <Button
-                colorScheme="purple"
-                type="submit"
-                isLoading={loading}
-                isDisabled={submitted}
-              >
-                Send My Request
-              </Button>
+              <Stack direction={{ base: 'column', sm: 'row' }} w="full" spacing={3} justify="flex-end">
+                <Button onClick={onClose} w={{ base: 'full', sm: 'auto' }}>Cancel</Button>
+                <Button
+                  colorScheme="purple"
+                  type="submit"
+                  isLoading={loading}
+                  isDisabled={submitted}
+                  w={{ base: 'full', sm: 'auto' }}
+                >
+                  Send My Request
+                </Button>
+              </Stack>
             </ModalFooter>
           </form>
         </ModalContent>

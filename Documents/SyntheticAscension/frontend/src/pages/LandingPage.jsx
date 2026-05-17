@@ -25,20 +25,20 @@ export default function LandingPage() {
   const { headline, description, features } = personas[persona];
 
   return (
-    <Box bg="gray.50" minH="100vh" py={20}>
-      <Container maxW="7xl">
+    <Box bg="gray.50" minH="100vh" py={{ base: 8, md: 20 }}>
+      <Container maxW="7xl" px={{ base: 4, md: 8 }}>
         {/* Hero */}
         <MotionStack
           spacing={6}
           textAlign="center"
-          mb={16}
+          mb={{ base: 8, md: 16 }}
           initial={{ opacity: 0, y: -30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6 }}
         >
           <Heading
             as="h1"
-            fontSize={{ base: '3xl', md: '5xl' }}
+            fontSize={{ base: ‘2xl’, sm: ‘3xl’, md: ‘5xl’ }}
             fontWeight="extrabold"
             bgGradient="linear(to-r, purple.600, blue.500)"
             bgClip="text"
@@ -46,22 +46,23 @@ export default function LandingPage() {
           >
             Synthetic Ascension
           </Heading>
-          <Text fontSize="xl" color="gray.700" maxW="3xl" mx="auto">
+          <Text fontSize={{ base: ‘md’, md: ‘xl’ }} color="gray.700" maxW="3xl" mx="auto">
             The platform for agentic synthetic health data — safe, scalable, and ready for real-world use.
           </Text>
 
-          <HStack spacing={4} justify="center" mt={4}>
+          <Flex wrap="wrap" gap={3} justify="center" mt={4}>
             {Object.entries(personas).map(([key, p]) => (
               <Button
                 key={key}
                 onClick={() => setPersona(key)}
-                colorScheme={persona === key ? 'purple' : 'gray'}
-                variant={persona === key ? 'solid' : 'outline'}
+                colorScheme={persona === key ? ‘purple’ : ‘gray’}
+                variant={persona === key ? ‘solid’ : ‘outline’}
+                size={{ base: ‘sm’, md: ‘md’ }}
               >
                 {p.label}
               </Button>
             ))}
-          </HStack>
+          </Flex>
         </MotionStack>
 
         {/* Persona Section */}
@@ -70,14 +71,14 @@ export default function LandingPage() {
           animate={{ opacity: 1 }}
           transition={{ delay: 0.3, duration: 0.6 }}
         >
-          <Stack spacing={8} mb={16}>
-            <Heading size="lg" textAlign="center">
+          <Stack spacing={{ base: 5, md: 8 }} mb={{ base: 8, md: 16 }}>
+            <Heading size={{ base: ‘md’, md: ‘lg’ }} textAlign="center">
               {headline}
             </Heading>
             <Text textAlign="center" color="gray.600" maxW="3xl" mx="auto">
               {description}
             </Text>
-            <Flex gap={10} direction={{ base: 'column', md: 'row' }} justify="center">
+            <Flex gap={{ base: 6, md: 10 }} direction={{ base: ‘column’, md: ‘row’ }} justify="center">
               {features.map((f, i) => (
                 <FeatureCard key={i} icon={f.icon} title={f.title} desc={f.desc} />
               ))}
@@ -86,11 +87,11 @@ export default function LandingPage() {
         </MotionBox>
 
         {/* Use Cases */}
-        <Stack spacing={6} mb={20}>
+        <Stack spacing={6} mb={{ base: 10, md: 20 }}>
           <Heading size="md" textAlign="center">
             Real Use Cases. Real Value.
           </Heading>
-          <SimpleGrid columns={{ base: 1, md: 3 }} spacing={10}>
+          <SimpleGrid columns={{ base: 1, md: 3 }} spacing={{ base: 6, md: 10 }}>
             {verticals.map((v, i) => (
               <FeatureCard key={i} icon={v.icon} title={v.title} desc={v.desc} />
             ))}
@@ -100,7 +101,7 @@ export default function LandingPage() {
         {/* Impact Section */}
         <MotionBox
           bg="gray.100"
-          p={10}
+          p={{ base: 6, md: 10 }}
           rounded="lg"
           shadow="base"
           maxW="6xl"
@@ -120,7 +121,7 @@ export default function LandingPage() {
         </MotionBox>
 
         {/* Final CTA */}
-        <Stack spacing={4} mt={20} textAlign="center">
+        <Stack spacing={4} mt={{ base: 10, md: 20 }} textAlign="center">
           <Heading size="md">
             Join the movement.
           </Heading>
