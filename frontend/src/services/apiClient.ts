@@ -35,9 +35,9 @@ export const UserSchema = z.object({
   id: z.string().uuid(),
   email: z.string().email(),
   fullName: z.string(),
-  role: z.enum(['viewer', 'analyst', 'reviewer', 'admin']),
+  role: z.preprocess(v => typeof v === 'string' ? v.toLowerCase() : v, z.enum(['viewer', 'analyst', 'reviewer', 'admin'])),
   isActive: z.boolean(),
-  mfaSecret: z.string().nullable(),
+  mfaSecret: z.string().nullable().optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });

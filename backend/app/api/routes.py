@@ -232,8 +232,8 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db), _=Dep
     if hasattr(user, 'email_verified') and not user.email_verified:
         raise HTTPException(status_code=403, detail="Email not verified. Check your inbox or request a new verification email.")
 
-    role_name = user.role.value if hasattr(user.role, 'value') else str(user.role)
-    role_key = role_name.lower()
+    role_name = (user.role.value if hasattr(user.role, 'value') else str(user.role)).lower()
+    role_key = role_name
     role_permissions = {
         "admin": Roles.ADMIN["permissions"],
         "reviewer": Roles.REVIEWER["permissions"],
@@ -296,7 +296,7 @@ async def get_me(current_user=Depends(get_current_user), db: AsyncSession = Depe
         "id": current_user.user_id,
         "email": current_user.email,
         "fullName": current_user.username,
-        "role": current_user.role,
+        "role": current_user.role.lower() if isinstance(current_user.role, str) else str(current_user.role).lower(),
         "isActive": True,
         "mfaSecret": None,
         "organizationId": current_user.org_id,
