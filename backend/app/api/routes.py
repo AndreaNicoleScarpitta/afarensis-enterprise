@@ -1520,6 +1520,24 @@ async def upload_protocol_document(
             )
     project.source_filename = file.filename
     project.updated_at = datetime.utcnow()
+    import hashlib as _hashlib
+    _doc_hash = _hashlib.sha256(content).hexdigest()
+    from app.services.audit_writer import write_audit_log as _wal_doc
+    await _wal_doc(
+        db,
+        user_id=str(current_user.id),
+        action="document_uploaded",
+        resource_type="document",
+        resource_id=project_id,
+        project_id=project_id,
+        details={
+            "filename": file.filename,
+            "size_bytes": total_size,
+            "file_type": detected_type,
+            "file_hash": _doc_hash,
+        },
+        regulatory=True,
+    )
     await db.commit()
 
     return {"id": project.id, "title": project.title, "status": "uploaded", "filename": file.filename}
@@ -1773,6 +1791,24 @@ async def discover_evidence(
         }
 
     task_id = await task_queue.enqueue(_discover_evidence, task_type="evidence_discovery")
+    from app.services.audit_writer import write_audit_log as _wal_disc
+    await _wal_disc(
+        db,
+        user_id=str(current_user.id),
+        action="evidence_discovery_started",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        details={
+            "search_query": search_query,
+            "max_pubmed_results": max_pubmed_results,
+            "max_trials_results": max_trials_results,
+            "task_id": task_id,
+            "sources": ["pubmed", "clinicaltrials", "openalex", "semantic_scholar"],
+        },
+        regulatory=True,
+    )
+    await db.commit()
     return JSONResponse(status_code=202, content={"task_id": task_id, "message": "Evidence discovery started"})
 
 @api_router.get("/projects/{project_id}/evidence")
@@ -2251,6 +2287,23 @@ async def submit_evidence_decision(
         decided_at=decided_at,
     )
     db.add(decision)
+    from app.services.audit_writer import write_audit_log as _wal_dec
+    await _wal_dec(
+        db,
+        user_id=str(current_user.id),
+        action="review_decision_submitted",
+        resource_type="evidence_record",
+        resource_id=str(evidence_id),
+        project_id=str(project_id),
+        new_values={
+            "decision": decision_request.decision,
+            "confidence_level": decision_request.confidence_level,
+            "rationale": decision_request.rationale,
+            "e_signature": signature_hash,
+            "signed_at": decided_at.isoformat(),
+        },
+        regulatory=True,
+    )
     await db.commit()
     await db.refresh(decision)
 
@@ -2488,6 +2541,24 @@ async def generate_regulatory_artifact(
         content=content if isinstance(content, str) else None,
     )
     db.add(artifact)
+    from app.services.audit_writer import write_audit_log as _wal_art
+    await _wal_art(
+        db,
+        user_id=str(current_user.id),
+        action="artifact_generated",
+        resource_type="artifact",
+        resource_id=None,
+        project_id=project_id,
+        new_values={
+            "artifact_type": artifact_type,
+            "format": ext,
+            "regulatory_agency": body.regulatory_agency or "FDA",
+            "checksum": saved.get("checksum"),
+            "file_size": saved.get("file_size"),
+            "title": artifact.title,
+        },
+        regulatory=True,
+    )
     await db.commit()
     await db.refresh(artifact)
 
@@ -2958,23 +3029,34 @@ async def list_users(
         "last_login": u.last_login.isoformat() if u.last_login else None,
     })
 
-# AUDIT & COMPLIANCE
+# ── AUDIT & COMPLIANCE ────────────────────────────────────────────────────────
+
 @api_router.get("/audit/logs")
 async def get_audit_logs(
     project_id: Optional[str] = None,
     user_id: Optional[str] = None,
     action: Optional[str] = None,
+    resource_type: Optional[str] = None,
+    regulatory_only: bool = False,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     pagination: PaginationParams = Depends(),
-    current_user=Depends(require_role("admin")),
-    db: AsyncSession = Depends(get_db)
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Get audit logs for compliance reporting"""
+    """Get audit logs — all authenticated users, scoped to their organization.
+
+    Query params:
+    - project_id: filter to a specific project
+    - user_id: filter by actor
+    - action: exact action name (use GET /audit/actions for valid values)
+    - resource_type: e.g. document, evidence_record, artifact, sar-pipeline
+    - regulatory_only: true → only entries flagged as regulatory significance
+    - start_date / end_date: ISO-8601 timestamps
+    """
     from sqlalchemy import select as sa_select, and_
     from app.models import AuditLog
 
-    # If a specific project_id is requested, verify org access
     if project_id:
         await get_project_with_org_check(project_id, current_user, db)
 
@@ -2985,12 +3067,16 @@ async def get_audit_logs(
         conditions.append(AuditLog.user_id == str(user_id))
     if action:
         conditions.append(AuditLog.action == action)
+    if resource_type:
+        conditions.append(AuditLog.resource_type == resource_type)
+    if regulatory_only:
+        conditions.append(AuditLog.regulatory_significance == True)
     if start_date:
         conditions.append(AuditLog.timestamp >= start_date)
     if end_date:
         conditions.append(AuditLog.timestamp <= end_date)
 
-    # Filter audit logs by the user's organization
+    # All users see only their org's data
     org_id = current_user.org_id if hasattr(current_user, 'org_id') else None
     if org_id and not project_id:
         org_project_ids = await db.execute(
@@ -3003,7 +3089,49 @@ async def get_audit_logs(
     if conditions:
         query = query.where(and_(*conditions))
 
-    return await paginate_query(query, pagination, db, serializer=lambda log: {
+    def _serialize(log):
+        entry = {
+            "id": log.id,
+            "project_id": log.project_id,
+            "user_id": log.user_id,
+            "action": log.action,
+            "resource_type": log.resource_type,
+            "resource_id": log.resource_id,
+            "change_summary": log.change_summary,
+            "timestamp": log.timestamp.isoformat() if log.timestamp else None,
+            "regulatory_significance": log.regulatory_significance,
+            "ip_address": log.ip_address,
+            "user_agent": log.user_agent,
+            "duration_ms": log.duration_ms,
+        }
+        if log.old_values:
+            entry["old_values"] = log.old_values
+        if log.new_values:
+            entry["new_values"] = log.new_values
+        return entry
+
+    return await paginate_query(query, pagination, db, serializer=_serialize)
+
+
+@api_router.get("/audit/logs/{log_id}")
+async def get_audit_log_detail(
+    log_id: str,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get the full detail for a single audit log entry, including all stored values."""
+    from sqlalchemy import select as sa_select
+    from app.models import AuditLog
+
+    result = await db.execute(sa_select(AuditLog).where(AuditLog.id == log_id))
+    log = result.scalar_one_or_none()
+    if not log:
+        raise HTTPException(status_code=404, detail="Audit log entry not found")
+
+    if log.project_id:
+        await get_project_with_org_check(log.project_id, current_user, db)
+
+    return {
         "id": log.id,
         "project_id": log.project_id,
         "user_id": log.user_id,
@@ -3011,9 +3139,144 @@ async def get_audit_logs(
         "resource_type": log.resource_type,
         "resource_id": log.resource_id,
         "change_summary": log.change_summary,
+        "old_values": log.old_values,
+        "new_values": log.new_values,
         "timestamp": log.timestamp.isoformat() if log.timestamp else None,
         "regulatory_significance": log.regulatory_significance,
-    })
+        "retention_period_years": log.retention_period_years,
+        "ip_address": log.ip_address,
+        "user_agent": log.user_agent,
+        "request_id": log.request_id,
+        "duration_ms": log.duration_ms,
+    }
+
+
+@api_router.get("/audit/actions")
+async def list_audit_actions(
+    project_id: Optional[str] = None,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return all distinct action names in the audit log — useful for filter dropdowns."""
+    from sqlalchemy import select as sa_select, distinct
+    from app.models import AuditLog
+
+    query = sa_select(distinct(AuditLog.action)).order_by(AuditLog.action)
+
+    if project_id:
+        await get_project_with_org_check(project_id, current_user, db)
+        query = query.where(AuditLog.project_id == project_id)
+    else:
+        org_id = current_user.org_id if hasattr(current_user, 'org_id') else None
+        if org_id:
+            org_project_ids = await db.execute(
+                sa_select(Project.id).where(Project.organization_id == str(org_id))
+            )
+            project_ids = [r[0] for r in org_project_ids.fetchall()]
+            query = query.where(
+                AuditLog.project_id.in_(project_ids) | AuditLog.project_id.is_(None)
+            )
+
+    result = await db.execute(query)
+    actions = [r[0] for r in result.fetchall() if r[0]]
+    return {"actions": actions, "count": len(actions)}
+
+
+@api_router.get("/audit/timeline/{project_id}")
+async def get_project_audit_timeline(
+    project_id: str,
+    limit: int = Query(default=200, le=500),
+    include_http: bool = Query(
+        default=False,
+        description="Include low-level HTTP-layer entries (post:..., put:..., etc.)",
+    ),
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified timeline merging audit_logs + execution_events for a project, ordered newest-first.
+
+    Each entry carries a 'kind' field: 'audit' | 'execution_event'.
+
+    Set include_http=true to also show the raw HTTP-layer middleware entries.
+    """
+    from sqlalchemy import select as sa_select
+    from app.models import AuditLog, ExecutionEvent
+
+    await get_project_with_org_check(project_id, current_user, db)
+
+    audit_q = sa_select(AuditLog).where(AuditLog.project_id == project_id)
+    if not include_http:
+        # Strip entries generated by the HTTP-layer middleware (action looks like "post:projects/...")
+        audit_q = audit_q.where(
+            ~AuditLog.action.like("post:%")
+            & ~AuditLog.action.like("put:%")
+            & ~AuditLog.action.like("patch:%")
+            & ~AuditLog.action.like("delete:%")
+        )
+    audit_q = audit_q.order_by(AuditLog.timestamp.desc()).limit(limit)
+    audit_rows = (await db.execute(audit_q)).scalars().all()
+
+    event_q = (
+        sa_select(ExecutionEvent)
+        .where(ExecutionEvent.project_id == project_id)
+        .order_by(ExecutionEvent.timestamp.desc())
+        .limit(limit)
+    )
+    exec_rows = (await db.execute(event_q)).scalars().all()
+
+    timeline = []
+
+    for log in audit_rows:
+        entry = {
+            "kind": "audit",
+            "timestamp": log.timestamp.isoformat() if log.timestamp else None,
+            "id": log.id,
+            "action": log.action,
+            "resource_type": log.resource_type,
+            "resource_id": log.resource_id,
+            "user_id": log.user_id,
+            "change_summary": log.change_summary,
+            "regulatory_significance": log.regulatory_significance,
+            "ip_address": log.ip_address,
+            "duration_ms": log.duration_ms,
+        }
+        if log.new_values:
+            entry["new_values"] = log.new_values
+        timeline.append(entry)
+
+    for ev in exec_rows:
+        timeline.append({
+            "kind": "execution_event",
+            "timestamp": (ev.timestamp.isoformat() + "Z") if ev.timestamp else None,
+            "id": ev.id,
+            "run_id": ev.run_id,
+            "event_type": (
+                ev.event_type.value if hasattr(ev.event_type, "value") else str(ev.event_type)
+            ) if ev.event_type else None,
+            "step_name": ev.step_name,
+            "step_index": ev.step_index,
+            "total_steps": ev.total_steps,
+            "status": (
+                ev.status.value if hasattr(ev.status, "value") else str(ev.status)
+            ) if ev.status else None,
+            "summary": ev.summary,
+            "details": ev.details or {},
+            "inputs": ev.inputs or [],
+            "outputs": ev.outputs or [],
+            "dag_node_ref": ev.dag_node_ref,
+            "duration_ms": ev.duration_ms,
+        })
+
+    timeline.sort(key=lambda x: x.get("timestamp") or "", reverse=True)
+    timeline = timeline[:limit]
+
+    return {
+        "project_id": project_id,
+        "total": len(timeline),
+        "audit_count": len(audit_rows),
+        "event_count": len(exec_rows),
+        "timeline": timeline,
+    }
 
 # ANALYTICS & MONITORING
 @api_router.get("/analytics/dashboard")
@@ -3766,6 +4029,22 @@ async def init_sar_pipeline(
     config["study_definition"] = study_def
 
     project.processing_config = config
+    from app.services.audit_writer import write_audit_log as _wal_sar_init
+    await _wal_sar_init(
+        db,
+        user_id=str(current_user.id),
+        action="sar_pipeline_initialized",
+        resource_type="sar-pipeline",
+        resource_id=str(project.id),
+        project_id=str(project.id),
+        new_values={
+            "treatment_source": request.treatment_source,
+            "control_source": request.control_source,
+            "primary_endpoint": request.primary_endpoint,
+            "analysis_type": request.analysis_type,
+        },
+        regulatory=True,
+    )
     await db.commit()
 
     pipeline_id = f"pipeline-{str(project.id)[:8]}"
@@ -4052,6 +4331,23 @@ async def run_sar_stage(
             await session.commit()
 
             return {"stage": stage, "status": stages[stage], "result": stage_result}
+
+    from app.services.audit_writer import write_audit_log as _wal_sar_stage
+    await _wal_sar_stage(
+        db,
+        user_id=str(current_user.id),
+        action="sar_stage_triggered",
+        resource_type="sar-pipeline",
+        resource_id=project_id,
+        project_id=project_id,
+        details={
+            "stage": stage,
+            "config": request.config,
+            "execution_mode": "background" if stage in HEAVY_STAGES else "inline",
+        },
+        regulatory=True,
+    )
+    await db.commit()
 
     if stage in HEAVY_STAGES:
         task_id = await task_queue.enqueue(

@@ -168,6 +168,10 @@ def create_application() -> FastAPI:
     from app.core.observability import MetricsMiddleware
     app.add_middleware(MetricsMiddleware)
 
+    # Audit middleware — catch-all for every mutating HTTP request
+    from app.middleware.audit_middleware import AuditRequestMiddleware
+    app.add_middleware(AuditRequestMiddleware)
+
     # Fix 7: Idempotency-Key middleware — deduplicates retried POST/PUT/PATCH
     from app.core.idempotency import IdempotencyMiddleware
     app.add_middleware(IdempotencyMiddleware)
