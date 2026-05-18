@@ -544,6 +544,10 @@ class AuditLog(Base):
     regulatory_significance = Column(Boolean, default=False)
     retention_period_years = Column(Integer, default=7)
 
+    # 21 CFR Part 11 — tamper detection & justification
+    entry_hash = Column(String(64), nullable=True)     # SHA-256 of entry fields; recomputable for verification
+    reason_for_change = Column(Text, nullable=True)    # Mandatory justification for data modifications
+
     # Relationships
     project = relationship("Project", back_populates="audit_logs")
 

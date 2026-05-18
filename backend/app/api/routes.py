@@ -191,11 +191,43 @@ class TokenResponse(_BaseModel):
     user: dict
 
 @api_router.post("/auth/login", response_model=TokenResponse)
-async def login(request: LoginRequest, db: AsyncSession = Depends(get_db), _=Depends(rate_limit(max_requests=5, window_seconds=60))):
-    """Authenticate user and return JWT tokens"""
+async def login(
+    login_request: LoginRequest,
+    raw_request: Request,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(rate_limit(max_requests=5, window_seconds=60)),
+):
+    """Authenticate user and return JWT tokens.
+
+    21 CFR Part 11 §11.10(d): All login attempts — successful and failed —
+    are written to the audit trail with actor IP and user-agent.
+    """
     from sqlalchemy import select as sa_select, func as sa_func
     from app.core.security import verify_password_async, create_access_token, create_refresh_token, get_password_hash_async, Roles
     from app.models import UserRole as UserRoleEnum
+    from app.services.audit_writer import write_audit_log as _wal_auth
+
+    request = login_request  # alias so existing code below still works
+
+    _ip = (
+        (raw_request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (raw_request.client.host if raw_request.client else None)
+    )
+    _ua = raw_request.headers.get("user-agent", "")[:500]
+
+    async def _log_failed(user_id: str, reason: str) -> None:
+        await _wal_auth(
+            db,
+            user_id=user_id,
+            action="login_failed",
+            resource_type="auth",
+            resource_id=None,
+            details={"reason": reason, "email": login_request.email},
+            regulatory=False,
+            ip_address=_ip,
+            user_agent=_ua,
+        )
+        await db.commit()
 
     # Look up user by email
     stmt = sa_select(User).where(User.email == request.email)
@@ -220,16 +252,20 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db), _=Dep
             await db.commit()
             await db.refresh(user)
         else:
+            await _log_failed("00000000-0000-0000-0000-000000000000", "user_not_found")
             raise HTTPException(status_code=401, detail="Invalid email or password")
 
     if not user.is_active:
+        await _log_failed(str(user.id), "account_disabled")
         raise HTTPException(status_code=401, detail="Account is disabled")
 
     if user.hashed_password and not await verify_password_async(request.password, user.hashed_password):
+        await _log_failed(str(user.id), "invalid_password")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     # Block unverified emails
     if hasattr(user, 'email_verified') and not user.email_verified:
+        await _log_failed(str(user.id), "email_not_verified")
         raise HTTPException(status_code=403, detail="Email not verified. Check your inbox or request a new verification email.")
 
     role_name = (user.role.value if hasattr(user.role, 'value') else str(user.role)).lower()
@@ -261,6 +297,20 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db), _=Dep
         org_obj = org_result.scalar_one_or_none()
         if org_obj:
             org_name = org_obj.name
+
+    # 21 CFR Part 11 §11.10(d): Log successful authentication
+    await _wal_auth(
+        db,
+        user_id=str(user.id),
+        action="login_success",
+        resource_type="auth",
+        resource_id=str(user.id),
+        details={"email": user.email, "role": role_name},
+        regulatory=False,
+        ip_address=_ip,
+        user_agent=_ua,
+    )
+    await db.commit()
 
     return TokenResponse(
         access_token=access_token,
@@ -307,9 +357,46 @@ async def get_me(current_user=Depends(get_current_user), db: AsyncSession = Depe
 
 
 @api_router.post("/auth/logout")
-async def logout(current_user=Depends(get_current_user)):
-    """Log out current user (client-side token removal)"""
-    return {"message": "Logged out successfully"}
+async def logout(
+    raw_request: Request,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Log out current user.
+
+    21 CFR Part 11 §11.10(d): Logout is recorded in the audit trail.
+    Also revokes all active refresh tokens for the session owner.
+    """
+    from sqlalchemy import update as sa_update
+    from app.models import SessionToken
+    from app.services.audit_writer import write_audit_log as _wal_logout
+
+    # Revoke all active refresh tokens for this user
+    revoke_result = await db.execute(
+        sa_update(SessionToken).where(
+            SessionToken.user_id == current_user.user_id,
+            SessionToken.is_revoked == False,
+        ).values(is_revoked=True)
+    )
+
+    _ip = (
+        (raw_request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (raw_request.client.host if raw_request.client else None)
+    )
+    await _wal_logout(
+        db,
+        user_id=current_user.user_id,
+        action="logout",
+        resource_type="auth",
+        resource_id=current_user.user_id,
+        details={"sessions_revoked": revoke_result.rowcount},
+        regulatory=False,
+        ip_address=_ip,
+        user_agent=raw_request.headers.get("user-agent", "")[:500],
+    )
+    await db.commit()
+
+    return {"message": "Logged out successfully", "sessions_revoked": revoke_result.rowcount}
 
 
 @api_router.post("/auth/revoke-all-sessions")
@@ -1260,10 +1347,16 @@ async def delete_project(
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Permanently delete a project. Only archived projects can be deleted."""
+    """Permanently delete a project. Only archived projects can be deleted.
+
+    21 CFR Part 11 §11.10(e): Audit log entries are NEVER deleted — they are
+    retained with project_id set to NULL so they remain queryable via
+    GET /audit/logs even after project removal. Deletion is blocked if any
+    regulatory audit record is still within its retention window.
+    """
     from sqlalchemy import select as sa_select, delete as sa_delete
     from app.core.cache import cache
-    from app.models import EvidenceRecord, ReviewDecision, AuditLog, ParsedSpecification
+    from app.models import EvidenceRecord, ReviewDecision, ParsedSpecification, AuditLog
 
     result = await db.execute(
         sa_select(Project).where(Project.id == str(project_id))
@@ -1284,8 +1377,49 @@ async def delete_project(
             detail="Only archived projects can be deleted. Archive the project first.",
         )
 
-    # Delete related records first
-    for model in [EvidenceRecord, ReviewDecision, AuditLog, ParsedSpecification]:
+    # 21 CFR Part 11 §11.10(e) — Retention enforcement
+    # Block deletion if any regulatory audit entry is still within its retention window.
+    newest_regulatory = (await db.execute(
+        sa_select(AuditLog).where(
+            AuditLog.project_id == str(project_id),
+            AuditLog.regulatory_significance == True,
+        ).order_by(AuditLog.timestamp.desc()).limit(1)
+    )).scalar_one_or_none()
+
+    if newest_regulatory and newest_regulatory.timestamp:
+        from datetime import timedelta
+        expiry = newest_regulatory.timestamp + timedelta(
+            days=(newest_regulatory.retention_period_years or 7) * 365
+        )
+        if datetime.utcnow() < expiry:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Cannot delete: regulatory audit records are within their "
+                    f"{newest_regulatory.retention_period_years or 7}-year FDA retention window "
+                    "(21 CFR Part 11 §11.10(e)). Earliest permitted deletion: "
+                    f"{expiry.strftime('%Y-%m-%d')}."
+                ),
+            )
+
+    # Log the deletion itself before executing it
+    from app.services.audit_writer import write_audit_log as _wal_del
+    await _wal_del(
+        db,
+        user_id=str(current_user.id),
+        action="project_deleted",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        old_values={"title": project.title, "status": current_status},
+        regulatory=True,
+        reason_for_change="Project permanently deleted by authorized user",
+    )
+
+    # Delete related records — AuditLog is intentionally excluded.
+    # The FK is SET NULL, so existing audit entries will have project_id=NULL
+    # and remain fully queryable and immutable per 21 CFR Part 11.
+    for model in [EvidenceRecord, ReviewDecision, ParsedSpecification]:
         await db.execute(sa_delete(model).where(model.project_id == str(project_id)))
 
     await db.delete(project)
@@ -3277,6 +3411,136 @@ async def get_project_audit_timeline(
         "event_count": len(exec_rows),
         "timeline": timeline,
     }
+
+
+@api_router.get("/audit/verify/{project_id}")
+async def verify_audit_integrity(
+    project_id: str,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """21 CFR Part 11 §11.10(e) — Verify the tamper-evident audit trail.
+
+    For every audit entry that has a stored entry_hash, recomputes the hash
+    from the stored column values and compares. Returns:
+    - total entries examined
+    - verified_count: entries whose hash matches (unaltered)
+    - tampered_count: entries whose hash does NOT match (potential tampering)
+    - no_hash_count: entries written before tamper-detection was added
+    - tampered_ids: list of IDs with mismatching hashes (empty = clean)
+
+    An FDA auditor can run this endpoint to confirm the trail has not been
+    altered at the database level since each entry was written.
+    """
+    import hashlib as _hashlib
+    import json as _json
+    from sqlalchemy import text as sa_text
+    from app.services.audit_writer import _compute_entry_hash
+
+    await get_project_with_org_check(project_id, current_user, db)
+
+    result = await db.execute(
+        sa_text(
+            "SELECT id, user_id, action, resource_type, resource_id, project_id, "
+            "timestamp, old_values, new_values, entry_hash, reason_for_change "
+            "FROM audit_logs WHERE project_id = :pid ORDER BY timestamp ASC"
+        ),
+        {"pid": project_id},
+    )
+    rows = result.fetchall()
+
+    verified = 0
+    tampered = 0
+    no_hash = 0
+    tampered_ids = []
+
+    def _safe_json(v):
+        if v is None:
+            return {}
+        if isinstance(v, str):
+            try:
+                parsed = _json.loads(v)
+                # new_values may contain a _details key from write_audit_log; strip it
+                # when recomputing because the original hash was computed on details separately
+                return parsed
+            except Exception:
+                return {}
+        return v or {}
+
+    for r in rows:
+        row_id, user_id, action, resource_type, resource_id, proj_id = r[0], r[1], r[2], r[3], r[4], r[5]
+        ts, old_vals_raw, new_vals_raw, stored_hash, reason = r[6], r[7], r[8], r[9], r[10]
+
+        if not stored_hash:
+            no_hash += 1
+            continue
+
+        ts_iso = ts.isoformat() if (ts and hasattr(ts, "isoformat")) else str(ts) if ts else ""
+        old_vals = _safe_json(old_vals_raw)
+        new_vals_full = _safe_json(new_vals_raw)
+        # _details was merged into new_values by write_audit_log; extract it back for hash recomputation
+        details = new_vals_full.pop("_details", None) or {}
+        new_vals = new_vals_full
+
+        expected = _compute_entry_hash(
+            entry_id=row_id,
+            user_id=user_id or "",
+            action=action or "",
+            resource_type=resource_type or "",
+            resource_id=resource_id,
+            project_id=proj_id,
+            timestamp_iso=ts_iso,
+            old_values=old_vals if old_vals else None,
+            new_values=new_vals if new_vals else None,
+            details=details if details else None,
+            reason_for_change=reason,
+        )
+
+        if expected == stored_hash:
+            verified += 1
+        else:
+            tampered += 1
+            tampered_ids.append(row_id)
+
+    total = len(rows)
+    integrity_status = "PASS" if tampered == 0 else "FAIL"
+
+    # Log the verification check itself
+    from app.services.audit_writer import write_audit_log as _wal_verify
+    await _wal_verify(
+        db,
+        user_id=str(current_user.id),
+        action="audit_integrity_verified",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        details={
+            "total_entries": total,
+            "verified": verified,
+            "tampered": tampered,
+            "no_hash": no_hash,
+            "result": integrity_status,
+        },
+        regulatory=True,
+    )
+    await db.commit()
+
+    return {
+        "project_id": project_id,
+        "cfr_standard": "21 CFR Part 11 §11.10(e)",
+        "integrity_status": integrity_status,
+        "total_entries": total,
+        "verified_count": verified,
+        "tampered_count": tampered,
+        "no_hash_count": no_hash,
+        "tampered_ids": tampered_ids,
+        "message": (
+            "All hashed entries verified — audit trail is intact."
+            if tampered == 0
+            else f"WARNING: {tampered} entries have hash mismatches — potential tampering detected."
+        ),
+    }
+
 
 # ANALYTICS & MONITORING
 @api_router.get("/analytics/dashboard")
@@ -9388,10 +9652,18 @@ async def export_audit_trail(
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Export the project's complete audit trail as a regulatory-grade document."""
+    """Export the complete audit trail as a 21 CFR Part 11-compliant regulatory record.
+
+    The export includes:
+    - All audit_log entries for the project (including old_values, new_values, entry_hash)
+    - Tamper-detection: per-entry entry_hash + whole-document export_hash
+    - 21 CFR Part 11 §11.10(e) declaration
+    - The export action itself is logged to the audit trail
+    """
     import json as _json
     import hashlib
     from sqlalchemy import text as sa_text
+    from app.services.audit_writer import write_audit_log as _wal_export
 
     project = await get_project_with_org_check(project_id, current_user, db)
 
@@ -9399,7 +9671,8 @@ async def export_audit_trail(
         sa_text(
             "SELECT id, action, resource_type, resource_id, user_id, "
             "ip_address, user_agent, timestamp, change_summary, "
-            "regulatory_significance, duration_ms "
+            "regulatory_significance, duration_ms, entry_hash, "
+            "old_values, new_values, reason_for_change "
             "FROM audit_logs WHERE project_id = :pid ORDER BY timestamp ASC"
         ),
         {"pid": project_id},
@@ -9409,10 +9682,18 @@ async def export_audit_trail(
     entries = []
     for r in rows:
         ts = r[7]
-        if ts is not None:
-            ts_str = ts.isoformat() if hasattr(ts, 'isoformat') else str(ts)
-        else:
-            ts_str = None
+        ts_str = ts.isoformat() if (ts and hasattr(ts, 'isoformat')) else str(ts) if ts else None
+
+        def _safe_json(v):
+            if v is None:
+                return None
+            if isinstance(v, str):
+                try:
+                    return _json.loads(v)
+                except Exception:
+                    return v
+            return v
+
         entries.append({
             "id": r[0],
             "action": r[1],
@@ -9425,19 +9706,27 @@ async def export_audit_trail(
             "change_summary": r[8],
             "regulatory_significance": r[9],
             "duration_ms": r[10],
+            "entry_hash": r[11],
+            "old_values": _safe_json(r[12]),
+            "new_values": _safe_json(r[13]),
+            "reason_for_change": r[14],
         })
 
     config = project.processing_config or {}
+    exported_at = datetime.utcnow().isoformat() + "Z"
 
     export_doc = {
+        "cfr_declaration": "21 CFR Part 11 Electronic Records — Audit Trail Export",
+        "standard": "FDA 21 CFR Part 11 §11.10(e)",
         "title": "Audit Trail Export — Regulatory Record",
         "project_id": project_id,
         "project_title": project.title,
         "protocol_hash": config.get("protocol_hash"),
-        "exported_at": datetime.utcnow().isoformat() + "Z",
+        "exported_at": exported_at,
         "exported_by": str(current_user.id),
         "total_events": len(entries),
         "regulatory_events": sum(1 for e in entries if e.get("regulatory_significance")),
+        "tamper_detection": "SHA-256 entry_hash stored per record; export_hash covers full document",
         "date_range": {
             "first": entries[0]["timestamp"] if entries else None,
             "last": entries[-1]["timestamp"] if entries else None,
@@ -9445,9 +9734,27 @@ async def export_audit_trail(
         "entries": entries,
     }
 
-    # Compute hash of the export itself for integrity verification
     content = _json.dumps(export_doc, sort_keys=True, default=str)
     export_doc["export_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    # 21 CFR Part 11: Log that the audit trail was accessed/exported
+    await _wal_export(
+        db,
+        user_id=str(current_user.id),
+        action="audit_trail_exported",
+        resource_type="project",
+        resource_id=project_id,
+        project_id=project_id,
+        details={
+            "total_entries": len(entries),
+            "regulatory_entries": export_doc["regulatory_events"],
+            "export_hash": export_doc["export_hash"],
+            "exported_at": exported_at,
+        },
+        regulatory=True,
+        reason_for_change="Audit trail export for regulatory review",
+    )
+    await db.commit()
 
     return export_doc
 

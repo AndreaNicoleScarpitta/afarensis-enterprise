@@ -67,6 +67,20 @@ async def lifespan(app: FastAPI):
             await conn.run_sync(Base.metadata.create_all)
         logger.info("Database tables created/verified")
 
+        # 21 CFR Part 11 schema migration — safe no-op on new databases
+        # For existing databases where create_all() won't add new columns.
+        from sqlalchemy import text as _sql_text
+        async with engine.begin() as _mig_conn:
+            for _col_ddl in [
+                "ALTER TABLE audit_logs ADD COLUMN entry_hash VARCHAR(64)",
+                "ALTER TABLE audit_logs ADD COLUMN reason_for_change TEXT",
+            ]:
+                try:
+                    await _mig_conn.execute(_sql_text(_col_ddl))
+                    logger.info("Applied migration: %s", _col_ddl)
+                except Exception:
+                    pass  # Column already exists — expected on subsequent startups
+
         # Seed database with initial data
         from app.seed_data import seed_database
         async with AsyncSessionLocal() as session:
