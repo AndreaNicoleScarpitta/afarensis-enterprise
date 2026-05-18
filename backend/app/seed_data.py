@@ -31,15 +31,15 @@ async def seed_database(session: AsyncSession):
     def hash_pw(pw: str) -> str:
         return bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
 
-    now = datetime.utcnow().isoformat()
+    now = datetime.utcnow()
 
     # ---------- Organizations ----------
     org_sa_id = str(uuid.uuid4())
     org_meridian_id = str(uuid.uuid4())
 
     orgs = [
-        (org_sa_id, "Synthetic Ascendancy", "synthetic-ascendancy", 1),
-        (org_meridian_id, "Meridian Therapeutics", "meridian", 1),
+        (org_sa_id, "Synthetic Ascendancy", "synthetic-ascendancy", True),
+        (org_meridian_id, "Meridian Therapeutics", "meridian", True),
     ]
 
     for oid, name, slug, active in orgs:
@@ -60,20 +60,20 @@ async def seed_database(session: AsyncSession):
     demo_id = str(uuid.uuid4())
 
     users = [
-        (admin_id, "admin@syntheticascendancy.tech", "Platform Administrator", "ADMIN", hash_pw("admin123"), 1, "Synthetic Ascendancy", "Administration", org_sa_id),
-        (demo_id, "demo", "Demo User", "ADMIN", hash_pw("password123"), 1, "Synthetic Ascendancy", "Demo", org_sa_id),
-        (reviewer1_id, "reviewer1@syntheticascendancy.tech", "Dr. Sarah Chen, Biostatistician", "REVIEWER", hash_pw("reviewer123"), 1, "Synthetic Ascendancy", "Biostatistics", org_sa_id),
-        (reviewer2_id, "reviewer2@syntheticascendancy.tech", "Dr. Michael Torres, Epidemiologist", "REVIEWER", hash_pw("reviewer123"), 1, "Synthetic Ascendancy", "Epidemiology", org_sa_id),
-        (analyst_id, "analyst@syntheticascendancy.tech", "Emily Park, Research Analyst", "ANALYST", hash_pw("analyst123"), 1, "Synthetic Ascendancy", "Research", org_sa_id),
-        (viewer_id, "viewer@syntheticascendancy.tech", "James Liu, Regulatory Affairs", "VIEWER", hash_pw("viewer123"), 1, "Synthetic Ascendancy", "Regulatory Affairs", org_sa_id),
-        (meridian_admin_id, "rachel.kim@meridiantx.com", "Dr. Rachel Kim, VP Clinical", "ADMIN", hash_pw("meridian123"), 1, "Meridian Therapeutics", "Clinical Operations", org_meridian_id),
-        (meridian_analyst_id, "tom.harris@meridiantx.com", "Tom Harris, Data Analyst", "ANALYST", hash_pw("meridian123"), 1, "Meridian Therapeutics", "Biostatistics", org_meridian_id),
+        (admin_id, "admin@syntheticascendancy.tech", "Platform Administrator", "ADMIN", hash_pw("admin123"), True, "Synthetic Ascendancy", "Administration", org_sa_id),
+        (demo_id, "demo@syntheticascendancy.tech", "Demo User", "ADMIN", hash_pw("password123"), True, "Synthetic Ascendancy", "Demo", org_sa_id),
+        (reviewer1_id, "reviewer1@syntheticascendancy.tech", "Dr. Sarah Chen, Biostatistician", "REVIEWER", hash_pw("reviewer123"), True, "Synthetic Ascendancy", "Biostatistics", org_sa_id),
+        (reviewer2_id, "reviewer2@syntheticascendancy.tech", "Dr. Michael Torres, Epidemiologist", "REVIEWER", hash_pw("reviewer123"), True, "Synthetic Ascendancy", "Epidemiology", org_sa_id),
+        (analyst_id, "analyst@syntheticascendancy.tech", "Emily Park, Research Analyst", "ANALYST", hash_pw("analyst123"), True, "Synthetic Ascendancy", "Research", org_sa_id),
+        (viewer_id, "viewer@syntheticascendancy.tech", "James Liu, Regulatory Affairs", "VIEWER", hash_pw("viewer123"), True, "Synthetic Ascendancy", "Regulatory Affairs", org_sa_id),
+        (meridian_admin_id, "rachel.kim@meridiantx.com", "Dr. Rachel Kim, VP Clinical", "ADMIN", hash_pw("meridian123"), True, "Meridian Therapeutics", "Clinical Operations", org_meridian_id),
+        (meridian_analyst_id, "tom.harris@meridiantx.com", "Tom Harris, Data Analyst", "ANALYST", hash_pw("meridian123"), True, "Meridian Therapeutics", "Biostatistics", org_meridian_id),
     ]
 
     for uid, email, full_name, role, hpw, active, org, dept, org_id in users:
         await session.execute(text(
-            "INSERT INTO users (id, email, full_name, role, hashed_password, is_active, email_verified, organization, department, organization_id, created_at, updated_at) "
-            "VALUES (:id, :email, :full_name, :role, :hpw, :active, 1, :org, :dept, :org_id, :now, :now)"
+            "INSERT INTO users (id, email, full_name, role, hashed_password, is_active, organization, department, organization_id, created_at, updated_at) "
+            "VALUES (:id, :email, :full_name, :role, :hpw, :active, :org, :dept, :org_id, :now, :now)"
         ), {"id": uid, "email": email, "full_name": full_name, "role": role,
             "hpw": hpw, "active": active, "org": org, "dept": dept, "org_id": org_id, "now": now})
 
@@ -950,7 +950,7 @@ async def seed_database(session: AsyncSession):
     base_time = datetime.utcnow() - timedelta(days=14)
     for i, (pid, uid, action, res_type, res_id, summary) in enumerate(audit_logs):
         log_id = str(uuid.uuid4())
-        ts = (base_time + timedelta(days=i, hours=i * 2)).isoformat()
+        ts = base_time + timedelta(days=i, hours=i * 2)
         await session.execute(text(
             "INSERT INTO audit_logs "
             "(id, project_id, user_id, action, resource_type, resource_id, change_summary, timestamp, regulatory_significance) "
