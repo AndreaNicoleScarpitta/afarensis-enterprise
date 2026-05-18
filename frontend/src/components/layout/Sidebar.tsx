@@ -269,6 +269,26 @@ const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </Link>
 
+          {/* API & CLI Docs link */}
+          <Link
+            to="/docs"
+            onClick={() => { if (window.innerWidth < 1024) onToggle() }}
+            className={cn(
+              'flex items-center gap-2.5 w-full rounded-lg px-2.5 py-2 text-left transition-all duration-150 mb-3',
+              location.pathname === '/docs'
+                ? 'bg-[#2563EB]/20 text-gray-900'
+                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900',
+            )}
+          >
+            <BookOpen className={cn('h-4 w-4 shrink-0', location.pathname === '/docs' ? 'text-[#2563EB]' : 'text-gray-600')} />
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-semibold leading-tight">API &amp; CLI Docs</p>
+              {location.pathname === '/docs' && (
+                <p className="text-[10px] text-gray-500 mt-0.5">Tutorial · How-To · Reference</p>
+              )}
+            </div>
+          </Link>
+
           {selectedStudy ? (
             <>
               <p className="text-[9px] font-bold text-gray-600 uppercase tracking-widest px-1 pb-2">Workflow</p>

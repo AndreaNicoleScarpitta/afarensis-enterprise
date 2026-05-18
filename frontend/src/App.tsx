@@ -75,6 +75,9 @@ import UserManagement from './pages/UserManagement'
 import SystemSettings from './pages/SystemSettings'
 import AuditLogs from './pages/AuditLogs'
 
+// Developer docs
+import ApiDocs from './pages/ApiDocs'
+
 // Error Boundary — resets when children change (route navigation)
 // Catches unhandled React render errors so a single bad component doesn't
 // crash the entire SPA.  Fires a global event so the ToastContext can
@@ -1394,6 +1397,9 @@ function App() {
                     <Route path="/terms"   element={<TermsOfUse />} />
                     <Route path="/privacy" element={<PrivacyPolicy />} />
                     <Route path="/policies/computational-methods" element={<AIUsePolicy />} />
+
+                    {/* ── Docs ─────────────────────────────────────────── */}
+                    <Route path="/docs" element={<ApiDocs />} />
 
                     {/* ── Admin (retained) ──────────────────────────────── */}
                     <Route path="/admin/users"    element={<UserManagement />} />
